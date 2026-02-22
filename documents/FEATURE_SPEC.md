@@ -212,7 +212,7 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 | Should we add telemetry to measure usage? | Product/Engineering | Open |
 | Should we support commit message body (multi-line) in addition to subject? | Product | Open (v1 focuses on subject line) |
 | How should we handle very large diffs (>10k chars)? | Engineering | **Resolved** - Truncates with "... (truncated)" suffix |
-| Should model setting use user-friendly names or full IDs? | Engineering | **Resolved** - User-friendly (haiku/sonnet/opus) with pass-through for full IDs |
+| Should model setting use user-friendly names or full IDs? | Engineering | **Resolved** - User-friendly (haiku/sonnet/opus) with pass-through for full IDs; CLI resolves to latest model at runtime |
 
 ---
 
@@ -344,14 +344,9 @@ When the AI suggests splitting into multiple commits, `deduplicateCommitFiles()`
 }
 ```
 
-### Model Mapping (Claude Provider)
+### Model Resolution (Claude Provider)
 
-| User-Friendly | Full Model ID |
-|---------------|---------------|
-| `haiku` | `claude-3-5-haiku-20241022` |
-| `sonnet` | `claude-sonnet-4-20250514` |
-| `opus` | `claude-opus-4-20250514` |
-| (any other) | Passed through as-is |
+The Claude provider passes user-friendly model names (e.g., `haiku`, `sonnet`, `opus`) directly to the Claude Code CLI via the Agent SDK. The CLI resolves these to the latest available model IDs at runtime, so the extension does not hardcode any model ID mappings. Full model IDs (e.g., `claude-sonnet-4-20250514`) are also accepted as pass-through.
 
 **Key Dependencies**:
 - `vscode.git` extension (built-in)

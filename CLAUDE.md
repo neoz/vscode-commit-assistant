@@ -53,7 +53,9 @@ This is a VS Code extension that generates git commit messages using AI provider
 
 **Providers:**
 - `ClaudeProvider` - Uses Claude Agent SDK, requires Claude Code CLI
+  - Model names (haiku/sonnet/opus) are passed directly to the CLI for runtime resolution; no hardcoded model ID mappings
 - `VSCodeLMProvider` - Uses VS Code Language Model API (GitHub Copilot, etc.)
+  - Model family is resolved dynamically via `vscode.lm.selectChatModels({ family })`
 
 **Key Dependencies:**
 - `vscode.git` extension (built-in)
