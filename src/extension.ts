@@ -147,6 +147,45 @@ function getConfig(): ExtensionConfig {
   };
 }
 
+/**
+ * Resolve which repository the command targets.
+ * Priority: SCM command argument (rootUri) > active editor's repo > first repo.
+ */
+function resolveRepository(git: GitAPI, arg?: unknown): Repository | undefined {
+  const repos = git.repositories;
+  if (repos.length === 0) {
+    return undefined;
+  }
+  if (repos.length === 1) {
+    return repos[0];
+  }
+
+  // When triggered from scm/title or scm/inputBox, VS Code passes the SourceControl
+  // (or a related object) with a rootUri matching the target repository.
+  if (arg && typeof arg === 'object') {
+    const rootUri = (arg as { rootUri?: vscode.Uri }).rootUri;
+    if (rootUri instanceof vscode.Uri) {
+      const match = repos.find(r => r.rootUri.toString() === rootUri.toString());
+      if (match) {
+        return match;
+      }
+    }
+  }
+
+  // Fallback: match the active editor's file to the deepest matching repo root
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  if (activeUri) {
+    const match = repos
+      .filter(r => activeUri.fsPath.startsWith(r.rootUri.fsPath))
+      .sort((a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length)[0];
+    if (match) {
+      return match;
+    }
+  }
+
+  return repos[0];
+}
+
 export function activate(context: vscode.ExtensionContext) {
   // Initialize output channel for debug logging
   outputChannel = vscode.window.createOutputChannel('Claude Commit Assistant');
@@ -192,7 +231,7 @@ export function activate(context: vscode.ExtensionContext) {
   });
   context.subscriptions.push(nextSplitCommand);
 
-  const command = vscode.commands.registerCommand('claude-commit.generate', async () => {
+  const command = vscode.commands.registerCommand('claude-commit.generate', async (...args: unknown[]) => {
     // Cancel any active split session when re-generating
     cancelSplitSession();
 
@@ -203,7 +242,7 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     const git = gitExt.exports.getAPI(1);
-    const repo = git.repositories[0];
+    const repo = resolveRepository(git, args[0]);
     if (!repo) {
       vscode.window.showErrorMessage('No git repository found');
       return;
