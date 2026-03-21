@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [1.5.0](https://github.com/neoz/vscode-commit-assistant/compare/v1.4.1...v1.5.0) (2026-03-21)
+
+
+### Features
+
+* **diff:** implement smart diff summarization to fit token budget ([c3a22f8](https://github.com/neoz/vscode-commit-assistant/commit/c3a22f8e091d3a69137337bc7e6695ae9b7ec809))
+* **extension:** add multi-repository auto-detection ([c5e6d1a](https://github.com/neoz/vscode-commit-assistant/commit/c5e6d1a9ddbd76d555ce53703c9a27592813e077))
+
 ### [1.4.1](https://github.com/neoz/vscode-commit-assistant/compare/v1.4.0...v1.4.1) (2026-02-22)
 
 ## [1.4.0](https://github.com/neoz/vscode-commit-assistant/compare/v1.3.0...v1.4.0) (2026-02-14)
