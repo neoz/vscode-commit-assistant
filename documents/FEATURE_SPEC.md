@@ -1,6 +1,6 @@
 # Feature Spec: Claude Commit Message Generator
 
-> **Current Version**: 1.4.0 | **Last Updated**: 2026-02-14
+> **Current Version**: 1.4.1 | **Last Updated**: 2026-03-21
 
 ## 1. Problem Statement
 
@@ -33,7 +33,7 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 | Non-Goal | Reason |
 |----------|--------|
 | Automatic commit without user review | Users must approve AI-generated messages for accountability |
-| Multi-repository support | v1 focuses on single active repo; multi-repo adds complexity |
+| Multi-repository QuickPick selector | Auto-detection covers most cases; manual repo picker adds complexity for minimal benefit |
 | Custom authentication flow | Each provider handles its own auth (Claude Code CLI, VS Code LM) |
 | Agentic file operations | Simple message generation does not require file editing capabilities |
 | Commit message history/learning | Would require persistent storage and significantly increase scope |
@@ -72,6 +72,11 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 - **As a developer**, I want the extension to verify staging is correct before showing the commit message so that I don't accidentally commit the wrong files.
 
 - **As a developer**, I want files that appear in multiple AI-suggested commits to be automatically deduplicated so that each file is committed exactly once.
+
+### Multi-Repository Support (v1.5.0)
+- **As a developer working in a multi-root workspace**, I want the extension to automatically detect which repo I'm working in so that it generates commit messages for the correct repository.
+
+- **As a developer**, I want the sparkle button in each repo's SCM view to target that specific repo so that I don't have to worry about which repo is "active".
 
 ### Configuration
 - **As a developer**, I want to customize the system prompt so that I can adjust the style of generated messages to my team's conventions.
@@ -158,6 +163,15 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 | User notification | User is informed when files are consolidated, with count and context | **Done** |
 | Single commit fallback | If deduplication reduces to a single commit, skip the split picker and use that commit directly | **Done** |
 
+### Must-Have (P0) - **v1.5.0 Multi-Repository**
+
+| Requirement | Acceptance Criteria | Status |
+|-------------|---------------------|--------|
+| SCM context auto-detection | When user clicks sparkle in a specific repo's SCM view, that repo is targeted via rootUri matching | **Done** |
+| Active editor fallback | When no SCM context (e.g., keybinding), resolve repo from active editor's workspace folder (deepest match) | **Done** |
+| Single-repo short-circuit | When only one repo exists, skip all resolution logic with no overhead | **Done** |
+| First-repo fallback | When no context is available and multiple repos exist, fall back to first repo | **Done** |
+
 ### Nice-to-Have (P1)
 
 | Requirement | Rationale | Status |
@@ -165,7 +179,6 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 | Configurable timeout | Users with slow connections may need longer timeout | **Done** (v0.0.7) |
 | Configurable system prompt | Teams have different commit message conventions | **Done** (v0.0.7) |
 | Configurable user prompt | Customize how diff is presented to AI | **Done** (v0.0.7) |
-| Multi-repository support | Power users work with monorepos or multiple repos | Not Started |
 | Token usage display | Show token count after generation for cost awareness | Not Started |
 | Keyboard shortcut | Quick access via keybinding (e.g., Ctrl+Shift+G) | Not Started |
 
@@ -228,11 +241,12 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 
 ## 9. Technical Architecture
 
-### Current Architecture (v1.4.0)
+### Current Architecture (v1.5.0)
 
 ```
 [User clicks sparkle]
     -> [Cancel any active split session]
+    -> [Resolve target repo: SCM context > active editor > first repo]
     -> [Get staged diff via vscode.git API]
     -> [Filter sensitive files via excludePatterns]
     -> [Load config: provider, model, prompts]
@@ -359,6 +373,12 @@ The Claude provider passes user-friendly model names (e.g., `haiku`, `sonnet`, `
 
 ## 10. Migration Notes
 
+### For Users (v1.4 -> v1.5)
+
+- **No breaking changes** - Same sparkle button workflow
+- **New**: Multi-repository auto-detection (SCM context, active editor fallback)
+- **Improved**: Clicking the sparkle button in a specific repo's SCM view now targets that repo
+
 ### For Users (v1.3 -> v1.4)
 
 - **No breaking changes** - Same sparkle button workflow
@@ -396,6 +416,11 @@ The Claude provider passes user-friendly model names (e.g., `haiku`, `sonnet`, `
 
 ### For Development
 
+**v1.5.0 Architecture Changes:**
+1. Added `resolveRepository()` function with priority: SCM rootUri > active editor > first repo
+2. Command handler now accepts `...args` to receive SCM context from menu contributions
+3. Single-repo workspaces short-circuit with `repos.length === 1` check
+
 **v1.4.0 Architecture Changes:**
 1. Added `deduplicateCommitFiles()` function using first-wins strategy
 2. Normalizes file paths (backslash to forward slash) before dedup comparison
@@ -421,6 +446,11 @@ The Claude provider passes user-friendly model names (e.g., `haiku`, `sonnet`, `
 4. Added `createProvider()` factory function
 5. Extracted shared helpers: `buildPrompt()`, `withTimeout()`
 6. Updated config to include `provider` and `model` settings
+
+### Breaking Changes (v1.5)
+
+- None for end users
+- Internal: Added `resolveRepository()` and updated command handler signature to accept SCM args
 
 ### Breaking Changes (v1.4)
 

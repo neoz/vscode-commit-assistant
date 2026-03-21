@@ -1,6 +1,6 @@
 # Product Roadmap: Claude Commit Message Generator
 
-> Last updated: 2026-02-14
+> Last updated: 2026-03-21
 
 ---
 
@@ -8,18 +8,18 @@
 
 | Status | Count |
 |--------|-------|
-| **Done** | 32 items |
+| **Done** | 33 items |
 | **Now** | 0 items |
-| **Next** | 3 items |
+| **Next** | 2 items |
 | **Later** | 4 items |
 
-**Current Version**: 1.4.0
+**Current Version**: 1.4.1
 
 ---
 
 ## Now (Current Focus)
 
-All items through v1.4.0 have been completed. Ready to start Next items.
+All items through v1.5.0 have been completed. Ready to start Next items.
 
 | Item | Description | Status | Priority |
 |------|-------------|--------|----------|
@@ -35,7 +35,6 @@ Items planned for the next development cycle.
 |------|-------------|--------|----------|
 | Keyboard shortcut | Add default keybinding (e.g., `Ctrl+Shift+G`) to trigger generation | **Not Started** | P1 |
 | Token usage display | Show token count after generation for cost awareness | **Not Started** | P1 |
-| Multi-repository support | Support workspaces with multiple git repos; let user pick which repo | **Not Started** | P2 |
 
 ---
 
@@ -60,6 +59,7 @@ Items shipped in previous releases.
 
 | Item | Description | Version | Status |
 |------|-------------|---------|--------|
+| **Multi-repository auto-detection** | Auto-detect target repo from SCM context or active editor; seamless multi-repo workspace support | 1.5.0 | **Done** |
 | **File deduplication for split commits** | First-wins dedup ensures each file appears in exactly one commit; empty commits dropped; user notified | 1.4.0 | **Done** |
 | **Cancellation support for split workflow** | User can cancel file staging at any step; cancel entire split session via status bar or QuickPick | 1.3.0 | **Done** |
 | **Staging readiness verification** | Extension verifies VS Code Git API reflects correct staged files before setting commit message | 1.3.0 | **Done** |
@@ -116,12 +116,11 @@ Items shipped in previous releases.
 
 ## Prioritization Rationale
 
-**Now items**: v1.4.0 complete - Split workflow is robust with cancellation, staging verification, session management, and file deduplication.
+**Now items**: v1.5.0 complete - Multi-repository auto-detection shipped, rounding out workspace capability.
 
 **Next items** were selected based on:
 - Discoverability (keyboard shortcut for quick access)
 - Transparency (token usage display for cost awareness)
-- Multi-repo support rounds out workspace capability
 
 **Later items** are deferred because:
 - Lower priority than core improvements (commit body support)
@@ -144,8 +143,9 @@ Items shipped in previous releases.
 | **1.2.0** | **Split Workflow** | Step-by-step split commit workflow with auto-advance | **Done** |
 | **1.3.0** | **Split Workflow Robustness** | Cancellation support, staging verification, split session management | **Done** |
 | **1.4.0** | **File Deduplication** | First-wins dedup for split commits, empty commit pruning, user notification | **Done** |
-| 1.5.0 | User Control | Keyboard shortcut, token usage display | **Planned** |
-| 1.6.0 | Power Users | Multi-repo support, commit body support | **Planned** |
+| **1.5.0** | **Multi-Repository** | Auto-detect target repo from SCM context or active editor | **Done** |
+| 1.6.0 | User Control | Keyboard shortcut, token usage display | **Planned** |
+| 1.7.0 | Power Users | Commit body support | **Planned** |
 | 2.0.0 | Enhanced UX | Streaming response, smart diff summarization | **Planned** |
 
 ---
@@ -207,6 +207,21 @@ Add GitHub Copilot as an alternative AI provider for commit message generation. 
 ---
 
 ## Changes This Update
+
+### v1.5.0 Release (2026-03-21)
+
+**Items Completed:**
+- Multi-repository auto-detection (P0)
+
+**Architecture Changes:**
+- Added `resolveRepository()` function with priority: SCM rootUri > active editor > first repo
+- Command handler now accepts `...args` to receive SCM context from menu contributions
+- Single-repo workspaces short-circuit with `repos.length === 1` check
+
+**User-Facing Improvements:**
+- Clicking the sparkle button in a specific repo's SCM view now targets that repo
+- Active editor fallback resolves the correct repo when using keybindings
+- No behavior change for single-repo workspaces
 
 ### v1.4.0 Release (2026-02-14)
 
