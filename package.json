@@ -101,6 +101,13 @@
           "default": "claude",
           "description": "AI provider for commit message generation"
         },
+        "claude-commit.maxDiffChars": {
+          "type": "number",
+          "default": 32000,
+          "minimum": 5000,
+          "maximum": 200000,
+          "description": "Maximum diff size in characters before smart summarization kicks in. Lower values save tokens; higher values preserve more detail."
+        },
         "claude-commit.model": {
           "type": "string",
           "default": "sonnet",

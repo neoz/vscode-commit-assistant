@@ -104,6 +104,7 @@ interface ExtensionConfig {
   excludePatterns: string[];
   provider: ProviderType;
   model: string;
+  maxDiffChars: number;
 }
 
 // Default patterns for sensitive files that should not be sent to AI
@@ -143,7 +144,8 @@ function getConfig(): ExtensionConfig {
     excludePatterns,
     // Provider settings (safe to read from workspace)
     provider: config.get<ProviderType>('provider', 'claude'),
-    model: config.get<string>('model', 'haiku')
+    model: config.get<string>('model', 'haiku'),
+    maxDiffChars: config.get<number>('maxDiffChars', 32000)
   };
 }
 
@@ -271,6 +273,16 @@ export function activate(context: vscode.ExtensionContext) {
       return;
     }
 
+    // Summarize large diffs to fit within token budget
+    const summarizeResult = summarizeDiff(filteredDiff, config.maxDiffChars);
+    const diffToSend = summarizeResult.diff;
+
+    if (summarizeResult.summarized) {
+      vscode.window.showWarningMessage(
+        `Diff summarized: ${summarizeResult.fullFiles} file(s) in full, ${summarizeResult.summarizedFiles} file(s) summarized`
+      );
+    }
+
     // Create provider based on config
     const provider = createProvider(config.provider, config.model);
 
@@ -304,14 +316,18 @@ export function activate(context: vscode.ExtensionContext) {
         });
 
         try {
+          const userPrompt = summarizeResult.summarized
+            ? 'Note: The diff below was summarized to fit within size limits. Files under "Summarized files" show only a one-line description. Base your commit message on the full diffs shown, and incorporate the summarized files into scope/type if relevant.\n\n' + config.userPrompt
+            : config.userPrompt;
+
           const providerConfig: ProviderConfig = {
             timeout: config.timeout,
             systemPrompt: config.prompt,
-            userPrompt: config.userPrompt
+            userPrompt
           };
 
           const result = await provider.generateCommitMessage(
-            filteredDiff,
+            diffToSend,
             abortController,
             providerConfig,
             logDebug
@@ -590,6 +606,194 @@ function filterSensitiveDiff(
   return {
     filteredDiff: includedSections.join('\n'),
     excludedFiles
+  };
+}
+
+/**
+ * File priority categories for diff summarization, ordered from lowest to highest signal.
+ */
+const enum FileCategory {
+  GENERATED = 0,
+  LOW_SIGNAL = 1,
+  CONFIG = 2,
+  DOCS = 3,
+  SOURCE = 4
+}
+
+const GENERATED_PATTERNS = [
+  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'composer.lock',
+  'Gemfile.lock', 'Cargo.lock', 'poetry.lock', 'go.sum'
+];
+
+const GENERATED_EXTENSIONS = [
+  '.min.js', '.min.css', '.bundle.js', '.chunk.js',
+  '.generated.ts', '.generated.js', '.g.dart', '.pb.go', '.pb.ts'
+];
+
+const CONFIG_EXTENSIONS = [
+  '.json', '.yaml', '.yml', '.toml', '.xml', '.ini', '.cfg', '.conf'
+];
+
+const DOCS_EXTENSIONS = ['.md', '.txt', '.rst', '.adoc'];
+const DOCS_NAMES = ['LICENSE', 'CHANGELOG', 'CHANGES', 'AUTHORS', 'CONTRIBUTORS'];
+
+/**
+ * Classify a file by its signal density for commit message generation.
+ */
+function classifyFile(filePath: string, diffContent: string): FileCategory {
+  const fileName = path.basename(filePath);
+  const lowerName = fileName.toLowerCase();
+
+  // Generated / lock files
+  if (GENERATED_PATTERNS.some(p => lowerName === p.toLowerCase())) {
+    return FileCategory.GENERATED;
+  }
+  if (GENERATED_EXTENSIONS.some(ext => lowerName.endsWith(ext))) {
+    return FileCategory.GENERATED;
+  }
+
+  // Low-signal: rename-only or binary
+  const lines = diffContent.split('\n');
+  const hasContentChanges = lines.some(l => l.startsWith('+') || l.startsWith('-'));
+  const onlyHeaderLines = !lines.some(l =>
+    (l.startsWith('+') && !l.startsWith('+++')) ||
+    (l.startsWith('-') && !l.startsWith('---'))
+  );
+  if (onlyHeaderLines || !hasContentChanges) {
+    return FileCategory.LOW_SIGNAL;
+  }
+  if (lines.some(l => l.startsWith('Binary files'))) {
+    return FileCategory.LOW_SIGNAL;
+  }
+
+  // Docs
+  const ext = path.extname(filePath).toLowerCase();
+  if (DOCS_EXTENSIONS.includes(ext) || DOCS_NAMES.some(n => lowerName === n.toLowerCase())) {
+    return FileCategory.DOCS;
+  }
+
+  // Config (but not lock files, already caught above)
+  if (CONFIG_EXTENSIONS.includes(ext)) {
+    return FileCategory.CONFIG;
+  }
+
+  return FileCategory.SOURCE;
+}
+
+/**
+ * Determine the action type from a diff section (added, deleted, modified, renamed).
+ */
+function detectDiffAction(filePath: string, diffContent: string): string {
+  if (diffContent.includes('new file mode')) {
+    return 'added';
+  }
+  if (diffContent.includes('deleted file mode')) {
+    return 'deleted';
+  }
+  const renameMatch = diffContent.match(/^rename from (.+)$/m);
+  if (renameMatch) {
+    return `renamed from ${renameMatch[1]}`;
+  }
+  // Check similarity index for renames expressed as copy/rename
+  if (diffContent.includes('similarity index')) {
+    const fromMatch = diffContent.match(/^--- a\/(.+)$/m);
+    if (fromMatch && fromMatch[1] !== filePath) {
+      return `renamed from ${fromMatch[1]}`;
+    }
+  }
+  return 'modified';
+}
+
+/**
+ * Generate a one-line summary for a diff section.
+ */
+function summarizeFileSection(filePath: string, diffContent: string): string {
+  const action = detectDiffAction(filePath, diffContent);
+  const lineCount = diffContent.split('\n').length;
+  return `${filePath}: ${action} (${lineCount} lines)`;
+}
+
+interface SummarizeResult {
+  diff: string;
+  summarized: boolean;
+  fullFiles: number;
+  summarizedFiles: number;
+}
+
+/**
+ * Summarize a diff to fit within a character budget.
+ * Files are classified by signal density and prioritized: SOURCE > CONFIG > DOCS > LOW_SIGNAL > GENERATED.
+ * High-priority files get full diff; low-priority files get one-line summaries.
+ * Returns the original diff unchanged if it fits within budget (fast path).
+ */
+function summarizeDiff(diff: string, maxChars: number): SummarizeResult {
+  // Fast path: under budget, no overhead
+  if (diff.length <= maxChars) {
+    return { diff, summarized: false, fullFiles: 0, summarizedFiles: 0 };
+  }
+
+  const sections = parseDiffSections(diff);
+
+  // Classify and sort by priority (highest first)
+  const classified: { filePath: string; content: string; category: FileCategory; summary: string }[] = [];
+  for (const [filePath, content] of sections) {
+    classified.push({
+      filePath,
+      content,
+      category: classifyFile(filePath, content),
+      summary: summarizeFileSection(filePath, content)
+    });
+  }
+  classified.sort((a, b) => b.category - a.category);
+
+  // Allocate budget: include full diff for highest-priority files first
+  const summaryHeader = '\n--- Summarized files (not shown in full) ---\n';
+  let remainingBudget = maxChars - summaryHeader.length;
+
+  const fullSections: { filePath: string; content: string }[] = [];
+  const summarizedSections: string[] = [];
+
+  for (const entry of classified) {
+    const fullCost = entry.content.length + 1; // +1 for join newline
+    const summaryCost = entry.summary.length + 1;
+
+    if (fullCost <= remainingBudget) {
+      fullSections.push({ filePath: entry.filePath, content: entry.content });
+      remainingBudget -= fullCost;
+    } else {
+      // Even if full doesn't fit, the summary should
+      summarizedSections.push(entry.summary);
+      remainingBudget -= summaryCost;
+    }
+  }
+
+  // Rebuild diff preserving original file order for full sections
+  const originalOrder = [...sections.keys()];
+  const fullSet = new Set(fullSections.map(s => s.filePath));
+  const orderedFull: string[] = [];
+  for (const filePath of originalOrder) {
+    if (fullSet.has(filePath)) {
+      orderedFull.push(sections.get(filePath)!);
+    }
+  }
+
+  let result = orderedFull.join('\n');
+  if (summarizedSections.length > 0) {
+    result += summaryHeader + summarizedSections.join('\n');
+  }
+
+  logDebug('Diff summarized', {
+    originalChars: diff.length,
+    resultChars: result.length,
+    fullFiles: fullSections.length,
+    summarizedFiles: summarizedSections.length
+  });
+
+  return {
+    diff: result,
+    summarized: true,
+    fullFiles: fullSections.length,
+    summarizedFiles: summarizedSections.length
   };
 }
 
