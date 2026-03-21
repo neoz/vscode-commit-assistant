@@ -188,6 +188,7 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 |-------------|-------|
 | Edit generated message inline before accepting | Requires UI beyond input box |
 | Multiple message suggestions to choose from | Would require custom UI |
+| Smart diff summarization | For large diffs, summarize low-signal files to stay within token budgets |
 | Streaming response | Show message as it generates for perceived speed |
 | Integration with GitHub/GitLab PR description generation | Separate but related feature |
 | Commit message templates per project | Requires workspace-level config |
@@ -224,7 +225,7 @@ This problem affects all developers using VS Code with Git, occurring multiple t
 | Should we auto-fallback between providers? | Product | **Resolved** - No, show clear error instead |
 | Should we add telemetry to measure usage? | Product/Engineering | Open |
 | Should we support commit message body (multi-line) in addition to subject? | Product | Open (v1 focuses on subject line) |
-| How should we handle very large diffs (>10k chars)? | Engineering | **Resolved** - Truncates with "... (truncated)" suffix |
+| How should we handle very large diffs (>10k chars)? | Engineering | **Spec'd** - Smart diff summarization (see Section 11); currently no size handling |
 | Should model setting use user-friendly names or full IDs? | Engineering | **Resolved** - User-friendly (haiku/sonnet/opus) with pass-through for full IDs; CLI resolves to latest model at runtime |
 
 ---
@@ -466,3 +467,211 @@ The Claude provider passes user-friendly model names (e.g., `haiku`, `sonnet`, `
 
 - None for end users
 - Internal: `generateCommitMessage()` function moved to provider classes
+
+---
+
+## 11. Feature Spec: Smart Diff Summarization
+
+> **Status**: Planned | **Target**: P2 / Later
+
+### Problem Statement
+
+When a developer stages a large number of changes (e.g., dependency updates, large refactors, or mixed feature work), the raw diff can be tens of thousands of lines. Currently the extension sends the entire diff to the AI provider with no size handling. This causes:
+
+1. **Token limit failures** - Provider rejects the request or silently truncates, producing poor or no output
+2. **Degraded quality** - Large diffs overwhelm the model; commit messages become vague ("update multiple files")
+3. **Wasted tokens/cost** - Sending 5000 lines of `package-lock.json` changes provides near-zero signal for commit message generation
+4. **Slow generation** - More input tokens = longer processing time
+
+**Who is affected**: Developers who stage many files at once, work in monorepos, or commit dependency updates alongside code changes.
+
+**Current behavior**: The raw diff is passed through `filterSensitiveDiff()` (which only removes files matching exclude patterns) and then sent directly to `provider.generateCommitMessage()` with no size awareness.
+
+### Goals
+
+| Goal | Metric | Target |
+|------|--------|--------|
+| Stay within provider token limits | Successful generation rate for large diffs | > 95% (currently fails on very large diffs) |
+| Preserve commit message quality for large diffs | Quality parity with small diffs | Comparable conventional commit adherence |
+| Reduce unnecessary token usage | Tokens sent for low-signal files | < 10% of budget spent on generated/lock files |
+| Transparent to users | User knows when summarization occurs | Warning shown with file count |
+
+### Non-Goals
+
+| Non-Goal | Reason |
+|----------|--------|
+| Per-provider token counting | Token counting APIs differ across providers; use character-based estimation instead |
+| User-configurable summarization rules | Adds complexity; sensible defaults should cover most cases |
+| Semantic code analysis | Parsing ASTs to understand changes is out of scope; use heuristic classification |
+| Diff caching | Not needed; diffs are generated fresh each invocation |
+
+### User Stories
+
+- **As a developer committing a dependency update alongside code changes**, I want the extension to prioritize my code changes over lock file noise so that the commit message accurately describes what I did.
+
+- **As a developer staging a large refactor**, I want the extension to handle the diff gracefully instead of failing or producing a vague message.
+
+- **As a developer**, I want to be informed when diff summarization occurs so that I understand the AI did not see the full diff.
+
+- **As a developer**, I want summarization to be automatic and require no configuration so that it just works.
+
+### Requirements
+
+#### Must-Have (P0)
+
+| Requirement | Acceptance Criteria |
+|-------------|---------------------|
+| Character budget | Configurable max diff size (default ~32,000 chars, ~8K tokens). When diff exceeds budget, trigger summarization pipeline |
+| File classification | Classify each diff section as: generated/lock file, rename/whitespace-only, small meaningful, or large meaningful |
+| Priority-based inclusion | Include files by signal density: source code > config > docs > generated. Higher-priority files get full diff; lower-priority get summaries |
+| Per-file summarization | Low-priority files are represented as one-line summaries (e.g., "package-lock.json: updated 15 dependencies") |
+| Budget fitting | Progressively demote files from full diff to summary until total fits within budget |
+| User notification | Show warning when summarization occurs: "Diff summarized: N files shown in full, M files summarized" |
+| Under-budget passthrough | When diff is within budget, send as-is with zero overhead (no classification, no summarization) |
+
+#### Nice-to-Have (P1)
+
+| Requirement | Rationale |
+|-------------|-----------|
+| Configurable budget via setting | Power users may want to adjust based on their provider's token limits |
+| Per-file-type summary templates | Better summaries for known file types (lock files, migrations, test snapshots) |
+| Debug logging of classification | Helps users understand why certain files were summarized |
+
+### Technical Design
+
+#### File Classification
+
+```
+classify(filePath, diffContent) -> Category:
+
+  GENERATED (lowest priority):
+    - package-lock.json, yarn.lock, pnpm-lock.yaml
+    - *.min.js, *.min.css, *.bundle.js
+    - *.generated.*, *.g.dart, *.pb.go
+
+  LOW_SIGNAL:
+    - Rename-only (diff has only rename header, no content changes)
+    - Whitespace-only (diff lines are only +/- whitespace)
+    - Binary files
+
+  CONFIG:
+    - *.json, *.yaml, *.yml, *.toml, *.xml, *.ini
+    - .eslintrc, tsconfig.json, Dockerfile, Makefile
+    - (excluding lock files, already classified as GENERATED)
+
+  DOCS:
+    - *.md, *.txt, *.rst, LICENSE, CHANGELOG
+
+  SOURCE (highest priority):
+    - Everything else (*.ts, *.js, *.py, *.go, *.rs, etc.)
+```
+
+#### Summarization Pipeline
+
+```
+[Raw diff after sensitive file filtering]
+    |
+    -> [Check total character count]
+    |
+    |-- [Under budget] -> Return as-is (fast path, no overhead)
+    |
+    |-- [Over budget] -> Enter summarization:
+        |
+        -> [Parse into per-file sections (existing parseDiffSections)]
+        -> [Classify each file]
+        -> [Sort by priority: SOURCE > CONFIG > DOCS > LOW_SIGNAL > GENERATED]
+        |
+        -> [Allocation pass]:
+        |   remaining_budget = MAX_BUDGET
+        |   for each file (highest priority first):
+        |     if file.diffSize <= remaining_budget:
+        |       include full diff
+        |       remaining_budget -= file.diffSize
+        |     else:
+        |       include one-line summary
+        |       remaining_budget -= summary.length
+        |
+        -> [Build final diff string]:
+        |   Full diff sections (in original order)
+        |   + "--- Summarized files ---"
+        |   + One-line summaries
+        |
+        -> [Return { summarizedDiff, stats }]
+```
+
+#### One-Line Summary Format
+
+```
+For each summarized file, generate a line like:
+  "{filePath}: {action} ({lineCount} lines)"
+
+Where action is one of:
+  - "added" (new file)
+  - "deleted" (removed file)
+  - "modified" (changed file)
+  - "renamed from {oldPath}" (rename)
+  - "updated N dependencies" (lock files, parsed from diff)
+
+Examples:
+  "package-lock.json: updated 23 dependencies (4,521 lines)"
+  "src/components/LargeWidget.test.tsx: added (340 lines)"
+  "docs/api-reference.md: modified (85 lines)"
+  "src/old-util.ts -> src/new-util.ts: renamed"
+```
+
+#### Integration Points
+
+The summarization pipeline slots into the existing flow in `extension.ts`, between `filterSensitiveDiff()` and `provider.generateCommitMessage()`:
+
+```
+Current:
+  filteredDiff -> buildPrompt(config, filteredDiff) -> provider.generate()
+
+Proposed:
+  filteredDiff -> summarizeDiff(filteredDiff, budget) -> buildPrompt(config, summarizedDiff) -> provider.generate()
+```
+
+New function signature:
+```typescript
+interface SummarizeResult {
+  diff: string;               // The diff to send (full or summarized)
+  summarized: boolean;        // Whether summarization was applied
+  fullFiles: number;          // Count of files included in full
+  summarizedFiles: number;    // Count of files summarized
+}
+
+function summarizeDiff(
+  diff: string,
+  maxChars: number
+): SummarizeResult;
+```
+
+#### Prompt Adjustment
+
+When summarization occurs, prepend a note to the user prompt so the AI knows some files were summarized:
+
+```
+Note: The diff below was summarized to fit within size limits.
+Files marked under "Summarized files" show only a one-line description.
+Base your commit message on the full diffs shown, and incorporate
+the summarized files into scope/type if relevant.
+```
+
+### Open Questions
+
+| Question | Owner | Blocking? |
+|----------|-------|-----------|
+| What character budget maps well to both Claude and VS Code LM token limits? | Engineering | No - start with 32K chars (~8K tokens), make configurable later |
+| Should lock file summaries parse the actual dependency changes? | Engineering | No - "updated N dependencies" is a nice-to-have; "modified (N lines)" is sufficient for v1 |
+| Should summarized files still be included in AI-suggested `files` arrays for split commits? | Product | Yes - the AI needs to know about all files to assign them to commits, even if it only sees summaries |
+
+### Acceptance Criteria
+
+- [ ] Diff under 32K chars: sent as-is, no classification or summarization overhead
+- [ ] Diff over 32K chars: summarized to fit within budget
+- [ ] Source code files are prioritized over generated/lock/doc files
+- [ ] Each summarized file has a one-line description with action and line count
+- [ ] User sees a warning notification when summarization occurs
+- [ ] Split commit flow still works: AI can assign summarized files to commits
+- [ ] Debug output channel logs classification decisions and budget allocation
+- [ ] Existing tests and workflows unaffected when diff is under budget

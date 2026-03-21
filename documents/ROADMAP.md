@@ -47,7 +47,7 @@ Items on the horizon but not yet prioritized for active development.
 | Commit message body support | Option to generate multi-line commit messages with subject + body | **Not Started** | P1 |
 | Streaming response | Show message as it generates for perceived speed | **Not Started** | P2 |
 | PR description generation | Extend to generate GitHub/GitLab pull request descriptions | **Not Started** | P2 |
-| Smart diff summarization | For large diffs, summarize file-level changes before sending to Claude | **Not Started** | P2 |
+| Smart diff summarization | For large diffs, classify files by signal density and summarize low-priority ones to fit token budget | **Spec'd** | P2 |
 
 > **Note:** "Multiple message suggestions" has been effectively delivered via the split commit detection feature (v0.0.5), which presents multiple commit options when appropriate.
 
